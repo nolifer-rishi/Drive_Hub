@@ -74,6 +74,11 @@ class AccountLabelBody(BaseModel):
     label: str
 
 
+class MoveBody(BaseModel):
+    dst_account_id: int
+    dst_parent_id: str | None = None
+
+
 def _make_flow(state: str | None = None, code_verifier: str | None = None) -> Flow:
     flow = Flow.from_client_secrets_file(
         CLIENT_SECRETS,
@@ -548,6 +553,86 @@ async def transfer_file(body: TransferBody):
         if body.delete_source:
             db.clear_account_cache(src_account["id"])
         return result
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/files/{account_id}/{file_id}/move")
+async def move_file(account_id: int, file_id: str, body: MoveBody):
+    dst_parent = (body.dst_parent_id or "").strip() or "root"
+    src_account = _get_account_or_404(account_id)
+    dst_account = _get_account_or_404(body.dst_account_id)
+
+    if body.dst_account_id == account_id:
+        if dst_parent == file_id:
+            raise HTTPException(status_code=400, detail="Cannot move a folder into itself")
+        try:
+            cfg = _client_config()
+
+            def _same_account_move():
+                service = _build_drive_service(src_account, cfg)
+                meta = (
+                    service.files()
+                    .get(fileId=file_id, fields="id,name,parents", supportsAllDrives=True)
+                    .execute()
+                )
+                prev_parents = meta.get("parents") or []
+                if dst_parent in prev_parents:
+                    return {
+                        "id": meta.get("id", file_id),
+                        "name": meta.get("name", ""),
+                        "account_id": account_id,
+                        "dst_account_id": body.dst_account_id,
+                        "dst_parent_id": dst_parent,
+                        "cross_account": False,
+                        "moved": False,
+                    }
+                updated = (
+                    service.files()
+                    .update(
+                        fileId=file_id,
+                        addParents=dst_parent,
+                        removeParents=",".join(prev_parents),
+                        fields="id,name,parents",
+                        supportsAllDrives=True,
+                    )
+                    .execute()
+                )
+                return {
+                    "id": updated.get("id", file_id),
+                    "name": updated.get("name", meta.get("name", "")),
+                    "account_id": account_id,
+                    "dst_account_id": body.dst_account_id,
+                    "dst_parent_id": dst_parent,
+                    "cross_account": False,
+                    "moved": True,
+                }
+
+            result = await asyncio.to_thread(_same_account_move)
+            if result.get("moved"):
+                db.clear_account_cache(account_id)
+            return result
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc))
+
+    try:
+        cfg = _client_config()
+        result = await asyncio.to_thread(
+            _transfer_file_sync,
+            src_account,
+            dst_account,
+            file_id,
+            None if dst_parent == "root" else dst_parent,
+            True,
+            cfg,
+        )
+        db.clear_account_cache(account_id)
+        db.clear_account_cache(body.dst_account_id)
+        return {**result, "dst_parent_id": dst_parent, "cross_account": True}
     except HTTPException:
         raise
     except Exception as exc:

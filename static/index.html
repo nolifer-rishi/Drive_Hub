@@ -165,8 +165,47 @@
       background: #fafafa;
     }
     th.actions-col, td.row-actions { text-align: right; }
+    tbody tr { transition: background 150ms ease, opacity 150ms ease, transform 150ms ease; }
     tbody tr:hover { background: #f5f5f5; }
     tbody tr.group-row:hover { background: #fafafa; }
+    tbody tr[draggable="true"] { cursor: grab; }
+    tbody tr.dragging {
+      opacity: 0.45;
+      outline: 1px dashed #999999;
+      outline-offset: -1px;
+      cursor: grabbing;
+    }
+    tbody tr.row-removing { opacity: 0; }
+    tbody tr.drop-target {
+      background: #f0f0f0 !important;
+      outline: 1px dashed #1a1a1a;
+      outline-offset: -1px;
+      transform: scale(1.005);
+    }
+    .breadcrumb .link-btn {
+      padding: 2px 4px;
+      border: 1px solid transparent;
+      transition: background 150ms ease, border-color 150ms ease, padding 150ms ease;
+    }
+    .breadcrumb .link-btn.drop-target {
+      background: #f0f0f0;
+      border: 1px dashed #1a1a1a;
+      padding: 2px 8px;
+      text-decoration: none;
+    }
+    .drag-ghost {
+      position: fixed;
+      top: -1000px;
+      left: -1000px;
+      padding: 5px 10px;
+      background: #ffffff;
+      color: #111111;
+      border: 1px solid #1a1a1a;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      pointer-events: none;
+    }
     th.sortable { cursor: pointer; user-select: none; }
     th.sortable:hover { color: #111111; }
     tr.group-row td {
@@ -356,6 +395,9 @@
     let sortKey = "modifiedTime";
     let sortDir = "desc";
     let transferItem = null;
+    let dragItem = null;
+    let dragRowEl = null;
+    let dragGhost = null;
 
     function currentFolder() {
       return breadcrumbs.length ? breadcrumbs[breadcrumbs.length - 1] : null;
@@ -479,6 +521,91 @@
       wrap.hidden = viewMode === "duplicates" || Object.keys(nextPageTokens).length === 0;
     }
 
+    function canDropOn(src, dstAccountId, dstParentId) {
+      if (!src || viewMode !== "files") return false;
+      if (src.id === dstParentId) return false;
+      if (dstParentId === "root") {
+        return Boolean(currentFolder());
+      }
+      if (src.account_id === dstAccountId && (src.parents || []).includes(dstParentId)) {
+        return false;
+      }
+      return true;
+    }
+
+    function clearDragState() {
+      if (dragRowEl) dragRowEl.classList.remove("dragging");
+      document.querySelectorAll(".drop-target").forEach((el) => el.classList.remove("drop-target"));
+      if (dragGhost) {
+        dragGhost.remove();
+        dragGhost = null;
+      }
+      dragItem = null;
+      dragRowEl = null;
+    }
+
+    async function performMove(item, rowEl, dstAccountId, dstParentId, dstLabel) {
+      if (!item) return;
+      setStatus(`Moving "${item.name}" to ${dstLabel}...`);
+      try {
+        const res = await fetch(`/api/files/${item.account_id}/${encodeURIComponent(item.id)}/move`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dst_account_id: dstAccountId,
+            dst_parent_id: dstParentId,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.detail || "Move failed.");
+        }
+        if (rowEl && data.moved !== false) {
+          rowEl.classList.add("row-removing");
+          setTimeout(() => {
+            currentFiles = currentFiles.filter(
+              (f) => !(f.account_id === item.account_id && f.id === item.id)
+            );
+            renderFiles();
+          }, 160);
+        }
+        setStatus(
+          data.moved === false
+            ? `"${item.name}" is already in ${dstLabel}.`
+            : `Moved "${item.name}" to ${dstLabel}.`
+        );
+      } catch (err) {
+        if (rowEl) rowEl.classList.remove("dragging", "row-removing");
+        setStatus("");
+        showErrors([String(err.message || err)]);
+      }
+    }
+
+    function attachDropTarget(el, getTarget) {
+      el.addEventListener("dragover", (e) => {
+        const target = getTarget();
+        if (!canDropOn(dragItem, target.account_id, target.parent_id)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        el.classList.add("drop-target");
+      });
+      el.addEventListener("dragleave", (e) => {
+        if (!el.contains(e.relatedTarget)) {
+          el.classList.remove("drop-target");
+        }
+      });
+      el.addEventListener("drop", (e) => {
+        e.preventDefault();
+        el.classList.remove("drop-target");
+        const target = getTarget();
+        if (!canDropOn(dragItem, target.account_id, target.parent_id)) return;
+        const item = dragItem;
+        const row = dragRowEl;
+        clearDragState();
+        performMove(item, row, target.account_id, target.parent_id, target.label);
+      });
+    }
+
     function renderBreadcrumbs() {
       const nav = document.getElementById("breadcrumb");
       nav.textContent = "";
@@ -494,6 +621,11 @@
       rootBtn.className = "link-btn";
       rootBtn.textContent = "All";
       rootBtn.onclick = () => { breadcrumbs = []; loadFiles(); };
+      attachDropTarget(rootBtn, () => ({
+        account_id: dragItem ? dragItem.account_id : null,
+        parent_id: "root",
+        label: "Root",
+      }));
       nav.appendChild(rootBtn);
 
       breadcrumbs.forEach((crumb, idx) => {
@@ -507,6 +639,11 @@
           b.className = "link-btn";
           b.textContent = crumb.name;
           b.onclick = () => { breadcrumbs = breadcrumbs.slice(0, idx + 1); loadFiles(); };
+          attachDropTarget(b, () => ({
+            account_id: crumb.account_id,
+            parent_id: crumb.id,
+            label: crumb.name,
+          }));
           nav.appendChild(b);
         }
       });
@@ -793,6 +930,33 @@
       }
 
       tr.append(tdName, tdAcc, tdSize, tdMod, tdAct);
+
+      if (!isTrash && viewMode === "files") {
+        tr.draggable = true;
+        tr.addEventListener("dragstart", (e) => {
+          dragItem = f;
+          dragRowEl = tr;
+          tr.classList.add("dragging");
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", f.id);
+          const ghost = document.createElement("div");
+          ghost.className = "drag-ghost";
+          ghost.textContent = `Moving: ${f.name}`;
+          document.body.appendChild(ghost);
+          dragGhost = ghost;
+          e.dataTransfer.setDragImage(ghost, 12, 12);
+        });
+        tr.addEventListener("dragend", clearDragState);
+
+        if (isFolder) {
+          attachDropTarget(tr, () => ({
+            account_id: f.account_id,
+            parent_id: f.id,
+            label: f.name,
+          }));
+        }
+      }
+
       return tr;
     }
 
