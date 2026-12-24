@@ -1,9 +1,12 @@
 import asyncio
+import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 from urllib.parse import quote
 
@@ -28,6 +31,10 @@ CLIENT_SECRETS = os.environ.get("GOOGLE_CLIENT_SECRETS", str(BASE_DIR / "credent
 MAX_ACCOUNTS = 4
 FOLDER_MIME = "application/vnd.google-apps.folder"
 RESUMABLE_THRESHOLD = 5 * 1024 * 1024
+RAID0_CHUNK_SIZE = 1024 * 1024
+RAID0_FOLDER_NAME = "_drivehub_chunks"
+RAID0_RETRIES = 3
+MANIFESTS_DIR = BASE_DIR / "manifests"
 EXPORT_MAP = {
     "application/vnd.google-apps.document": ("application/pdf", ".pdf"),
     "application/vnd.google-apps.spreadsheet": (
@@ -47,6 +54,10 @@ SCOPES = [
 ]
 
 pending_states: dict[str, str | None] = {}
+_creds_cache: dict[int, Credentials] = {}
+_creds_lock = threading.Lock()
+DOWNLOAD_CHUNK_SIZE = 16 * 1024 * 1024
+UPLOAD_CHUNK_SIZE = 16 * 1024 * 1024
 
 app = FastAPI()
 db.init_db()
@@ -108,14 +119,19 @@ def _append_authuser(url: str, email: str) -> str:
 
 
 def _build_drive_service(account: dict, cfg: dict):
-    creds = Credentials(
-        token=None,
-        refresh_token=db.decrypt_token(account["encrypted_refresh_token"]),
-        token_uri=cfg.get("token_uri", "https://oauth2.googleapis.com/token"),
-        client_id=cfg["client_id"],
-        client_secret=cfg["client_secret"],
-        scopes=SCOPES,
-    )
+    aid = account["id"]
+    with _creds_lock:
+        creds = _creds_cache.get(aid)
+        if creds is None:
+            creds = Credentials(
+                token=None,
+                refresh_token=db.decrypt_token(account["encrypted_refresh_token"]),
+                token_uri=cfg.get("token_uri", "https://oauth2.googleapis.com/token"),
+                client_id=cfg["client_id"],
+                client_secret=cfg["client_secret"],
+                scopes=SCOPES,
+            )
+            _creds_cache[aid] = creds
     return build("drive", "v3", credentials=creds, cache_discovery=False)
 
 
@@ -200,6 +216,25 @@ def _fetch_account_drive(
         }
 
 
+def _close_media(media) -> None:
+    if media is None:
+        return
+    try:
+        stream = media.stream()
+        if stream is not None and not stream.closed:
+            stream.close()
+    except Exception:
+        pass
+
+
+def _safe_remove(path: str) -> None:
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def _upload_to_drive(
     account: dict, tmp_path: str, filename: str, content_type: str, parent_id: str | None, cfg: dict
 ) -> dict:
@@ -208,30 +243,34 @@ def _upload_to_drive(
     if parent_id:
         body["parents"] = [parent_id]
 
-    resumable = os.path.getsize(tmp_path) > RESUMABLE_THRESHOLD
-    if resumable:
-        media = MediaFileUpload(
-            tmp_path,
-            mimetype=content_type,
-            resumable=True,
-            chunksize=RESUMABLE_THRESHOLD,
-        )
-        req = service.files().create(
-            body=body, media_body=media, fields="id,name,mimeType,size,modifiedTime,webViewLink"
-        )
-        result = None
-        while result is None:
-            _, result = req.next_chunk()
-        return result
+    media = None
+    try:
+        resumable = os.path.getsize(tmp_path) > RESUMABLE_THRESHOLD
+        if resumable:
+            media = MediaFileUpload(
+                tmp_path,
+                mimetype=content_type,
+                resumable=True,
+                chunksize=RESUMABLE_THRESHOLD,
+            )
+            req = service.files().create(
+                body=body, media_body=media, fields="id,name,mimeType,size,modifiedTime,webViewLink"
+            )
+            result = None
+            while result is None:
+                _, result = req.next_chunk()
+            return result
 
-    media = MediaFileUpload(tmp_path, mimetype=content_type, resumable=False)
-    return (
-        service.files()
-        .create(
-            body=body, media_body=media, fields="id,name,mimeType,size,modifiedTime,webViewLink"
+        media = MediaFileUpload(tmp_path, mimetype=content_type, resumable=False)
+        return (
+            service.files()
+            .create(
+                body=body, media_body=media, fields="id,name,mimeType,size,modifiedTime,webViewLink"
+            )
+            .execute()
         )
-        .execute()
-    )
+    finally:
+        _close_media(media)
 
 
 @app.get("/")
@@ -301,6 +340,8 @@ def rename_account_label(account_id: int, body: AccountLabelBody):
 def remove_account(account_id: int):
     if not db.delete_account(account_id):
         raise HTTPException(status_code=404, detail="Account not found")
+    with _creds_lock:
+        _creds_cache.pop(account_id, None)
     return {"deleted": True}
 
 
@@ -815,7 +856,7 @@ def _stream_drive_file(account_id: int, file_id: str, disposition: str):
 
         def _iter_chunks():
             buf = io.BytesIO()
-            downloader = MediaIoBaseDownload(buf, request, chunksize=1024 * 1024)
+            downloader = MediaIoBaseDownload(buf, request, chunksize=DOWNLOAD_CHUNK_SIZE)
             done = False
             while not done:
                 _, done = downloader.next_chunk()
@@ -840,3 +881,416 @@ def download_file(account_id: int, file_id: str):
 @app.get("/api/files/{account_id}/{file_id}/preview")
 def preview_file(account_id: int, file_id: str):
     return _stream_drive_file(account_id, file_id, "inline")
+
+
+def _safe_filename(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "file"
+
+
+def _ensure_chunks_folder(service) -> str:
+    q = (
+        f"name = '{RAID0_FOLDER_NAME}' and mimeType = '{FOLDER_MIME}' "
+        "and trashed = false"
+    )
+    res = service.files().list(q=q, pageSize=1, fields="files(id)").execute()
+    existing = res.get("files") or []
+    if existing:
+        return existing[0]["id"]
+    created = (
+        service.files()
+        .create(body={"name": RAID0_FOLDER_NAME, "mimeType": FOLDER_MIME}, fields="id")
+        .execute()
+    )
+    return created["id"]
+
+
+def _live_free_space_map(accounts: list[dict], cfg: dict) -> dict[int, int]:
+    free_map: dict[int, int] = {}
+    for acc in accounts:
+        try:
+            service = _build_drive_service(acc, cfg)
+            quota = service.about().get(fields="storageQuota").execute().get("storageQuota", {})
+            used = int(quota.get("usage", 0) or 0)
+            limit = int(quota.get("limit", 0) or 0)
+            db.update_quota(acc["id"], used, limit)
+            free_map[acc["id"]] = max(0, limit - used) if limit > 0 else 0
+        except Exception:
+            free_map[acc["id"]] = 0
+    return free_map
+
+
+def _upload_chunk_with_verify(
+    account: dict,
+    folder_id: str,
+    chunk_path: str,
+    chunk_name: str,
+    expected_sha256: str,
+    cfg: dict,
+) -> dict:
+    last_err = None
+    for _ in range(RAID0_RETRIES):
+        uploaded_id = None
+        media = None
+        try:
+            service = _build_drive_service(account, cfg)
+            resumable = os.path.getsize(chunk_path) > RESUMABLE_THRESHOLD
+            if resumable:
+                media = MediaFileUpload(
+                    chunk_path,
+                    mimetype="application/octet-stream",
+                    resumable=True,
+                    chunksize=UPLOAD_CHUNK_SIZE,
+                )
+                req = service.files().create(
+                    body={"name": chunk_name, "parents": [folder_id]},
+                    media_body=media,
+                    fields="id,name,sha256Checksum",
+                )
+                result = None
+                while result is None:
+                    _, result = req.next_chunk()
+            else:
+                media = MediaFileUpload(
+                    chunk_path,
+                    mimetype="application/octet-stream",
+                    resumable=False,
+                )
+                result = (
+                    service.files()
+                    .create(
+                        body={"name": chunk_name, "parents": [folder_id]},
+                        media_body=media,
+                        fields="id,name,sha256Checksum",
+                    )
+                    .execute()
+                )
+            uploaded_id = result.get("id")
+            remote_hash = (result.get("sha256Checksum") or "").lower()
+            if remote_hash and remote_hash != expected_sha256.lower():
+                raise RuntimeError(
+                    f"Checksum mismatch for {chunk_name}: expected {expected_sha256}, got {remote_hash}"
+                )
+            return result
+        except Exception as exc:
+            last_err = exc
+            if uploaded_id:
+                try:
+                    service = _build_drive_service(account, cfg)
+                    service.files().update(fileId=uploaded_id, body={"trashed": True}).execute()
+                except Exception:
+                    pass
+        finally:
+            _close_media(media)
+    raise RuntimeError(f"Chunk {chunk_name} failed after {RAID0_RETRIES} retries: {last_err}")
+
+
+def _upload_manifest_backup(accounts: list[dict], manifest_name: str, manifest_bytes: bytes, cfg: dict) -> None:
+    targets = accounts[:2]
+    for acc in targets:
+        tmp_path = ""
+        media = None
+        try:
+            service = _build_drive_service(acc, cfg)
+            folder_id = _ensure_chunks_folder(service)
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".json") as tmp:
+                tmp_path = tmp.name
+                tmp.write(manifest_bytes)
+            media = MediaFileUpload(tmp_path, mimetype="application/json", resumable=False)
+            service.files().create(
+                body={"name": manifest_name, "parents": [folder_id]},
+                media_body=media,
+                fields="id",
+            ).execute()
+        except Exception:
+            pass
+        finally:
+            _close_media(media)
+            _safe_remove(tmp_path)
+
+
+def _trash_orphan_chunks(uploaded: list[tuple[dict, str]], cfg: dict) -> None:
+    for acc, drive_file_id in uploaded:
+        try:
+            service = _build_drive_service(acc, cfg)
+            service.files().update(fileId=drive_file_id, body={"trashed": True}).execute()
+        except Exception:
+            pass
+
+
+@app.get("/api/raid0/files")
+async def list_raid0_files():
+    accounts = db.list_accounts()
+    connected_emails = {a["email"] for a in accounts}
+    total_free = sum(
+        max(0, (a.get("storage_limit_bytes") or 0) - (a.get("storage_used_bytes") or 0))
+        for a in accounts
+        if (a.get("storage_limit_bytes") or 0) > 0
+    )
+    items = db.list_virtual_files()
+    for item in items:
+        missing = [e for e in item["accounts_used"] if e not in connected_emails]
+        item["missing_accounts"] = missing
+        item["all_connected"] = len(missing) == 0
+    return {
+        "files": items,
+        "total_free_bytes": total_free,
+        "accounts_connected": len(accounts),
+    }
+
+
+@app.post("/api/raid0/upload")
+async def raid0_upload(file: UploadFile = File(...)):
+    accounts = db.get_accounts_with_tokens()
+    if not accounts:
+        raise HTTPException(status_code=400, detail="No linked accounts")
+
+    cfg = _client_config()
+    free_map = await asyncio.to_thread(_live_free_space_map, accounts, cfg)
+    total_free = sum(free_map.values())
+
+    file.file.seek(0, os.SEEK_END)
+    declared_size = file.file.tell()
+    file.file.seek(0)
+    if declared_size <= 0:
+        raise HTTPException(status_code=400, detail="File is empty")
+    if total_free < declared_size:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Insufficient pooled free space ({total_free} bytes free, need {declared_size} bytes)",
+        )
+
+    filename = file.filename or "untitled"
+    mime_type = file.content_type or "application/octet-stream"
+    vf_id = db.create_virtual_file(filename, declared_size, mime_type, "", status="uploading")
+
+    folder_cache: dict[int, str] = {}
+    uploaded_refs: list[tuple[dict, str]] = []
+    manifest_chunks: list[dict] = []
+    full_hasher = hashlib.sha256()
+    total_written = 0
+    chunk_index = 0
+    touched_ids: set[int] = set()
+
+    try:
+        while True:
+            chunk_hasher = hashlib.sha256()
+            chunk_size = 0
+            tmp_path = ""
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".part") as tmp:
+                tmp_path = tmp.name
+                while chunk_size < RAID0_CHUNK_SIZE:
+                    to_read = min(1024 * 1024, RAID0_CHUNK_SIZE - chunk_size)
+                    buf = await file.read(to_read)
+                    if not buf:
+                        break
+                    tmp.write(buf)
+                    chunk_hasher.update(buf)
+                    full_hasher.update(buf)
+                    chunk_size += len(buf)
+
+            if chunk_size == 0:
+                if tmp_path and os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+                break
+
+            try:
+                candidates = [a for a in accounts if free_map.get(a["id"], 0) >= chunk_size]
+                if not candidates:
+                    raise RuntimeError("No account has enough free space for the next chunk")
+                target = max(candidates, key=lambda a: free_map.get(a["id"], 0))
+
+                if target["id"] not in folder_cache:
+                    def _mk_folder(acc=target):
+                        svc = _build_drive_service(acc, cfg)
+                        return _ensure_chunks_folder(svc)
+
+                    folder_cache[target["id"]] = await asyncio.to_thread(_mk_folder)
+
+                chunk_sha = chunk_hasher.hexdigest()
+                chunk_name = f"{_safe_filename(filename)}.vf{vf_id}.part{chunk_index:04d}"
+                uploaded = await asyncio.to_thread(
+                    _upload_chunk_with_verify,
+                    target,
+                    folder_cache[target["id"]],
+                    tmp_path,
+                    chunk_name,
+                    chunk_sha,
+                    cfg,
+                )
+                drive_file_id = uploaded["id"]
+                uploaded_refs.append((target, drive_file_id))
+                free_map[target["id"]] = max(0, free_map[target["id"]] - chunk_size)
+                touched_ids.add(target["id"])
+
+                db.add_virtual_chunk(
+                    vf_id, chunk_index, target["email"], drive_file_id, chunk_size, chunk_sha
+                )
+                manifest_chunks.append(
+                    {
+                        "chunk_index": chunk_index,
+                        "account_email": target["email"],
+                        "drive_file_id": drive_file_id,
+                        "chunk_size": chunk_size,
+                        "sha256": chunk_sha,
+                    }
+                )
+                total_written += chunk_size
+                chunk_index += 1
+            finally:
+                if tmp_path and os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+
+        full_sha = full_hasher.hexdigest()
+        db.update_virtual_file(vf_id, "complete", sha256=full_sha, total_size=total_written)
+
+        manifest = {
+            "id": vf_id,
+            "name": filename,
+            "total_size": total_written,
+            "mime_type": mime_type,
+            "sha256": full_sha,
+            "created_at": db._now(),
+            "chunks": manifest_chunks,
+        }
+        MANIFESTS_DIR.mkdir(parents=True, exist_ok=True)
+        manifest_name = f"{vf_id}_{_safe_filename(filename)}.manifest.json"
+        manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
+        (MANIFESTS_DIR / manifest_name).write_bytes(manifest_bytes)
+
+        backup_accounts = sorted(accounts, key=lambda a: free_map.get(a["id"], 0), reverse=True)
+        await asyncio.to_thread(_upload_manifest_backup, backup_accounts, manifest_name, manifest_bytes, cfg)
+
+        for aid in touched_ids:
+            db.clear_account_cache(aid)
+
+        return manifest
+    except HTTPException:
+        await asyncio.to_thread(_trash_orphan_chunks, uploaded_refs, cfg)
+        db.update_virtual_file(vf_id, "failed")
+        raise
+    except Exception as exc:
+        await asyncio.to_thread(_trash_orphan_chunks, uploaded_refs, cfg)
+        db.update_virtual_file(vf_id, "failed")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/raid0/files/{vf_id}/download")
+def raid0_download(vf_id: int):
+    vf = db.get_virtual_file(vf_id)
+    if not vf:
+        raise HTTPException(status_code=404, detail="Virtual file not found")
+    chunks = vf.get("chunks") or []
+    if not chunks:
+        raise HTTPException(status_code=400, detail="Virtual file has no chunks")
+
+    by_email = {a["email"]: a for a in db.get_accounts_with_tokens()}
+    missing = sorted({c["account_email"] for c in chunks if c["account_email"] not in by_email})
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Missing linked account(s): {', '.join(missing)}",
+        )
+
+    cfg = _client_config()
+
+    def _stream_chunks():
+        for c in chunks:
+            acc = by_email[c["account_email"]]
+            service = _build_drive_service(acc, cfg)
+            req = service.files().get_media(fileId=c["drive_file_id"])
+            buf = io.BytesIO()
+            downloader = MediaIoBaseDownload(buf, req, chunksize=DOWNLOAD_CHUNK_SIZE)
+            hasher = hashlib.sha256()
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+                buf.seek(0)
+                data = buf.read()
+                buf.seek(0)
+                buf.truncate(0)
+                hasher.update(data)
+                yield data
+            if hasher.hexdigest().lower() != c["sha256"].lower():
+                raise RuntimeError(
+                    f"Integrity check failed for chunk {c['chunk_index']} of {vf['name']}"
+                )
+
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(vf['name'])}"}
+    return StreamingResponse(
+        _stream_chunks(),
+        media_type=vf.get("mime_type") or "application/octet-stream",
+        headers=headers,
+    )
+
+
+@app.delete("/api/raid0/files/{vf_id}")
+async def raid0_delete(vf_id: int):
+    vf = db.get_virtual_file(vf_id)
+    if not vf:
+        raise HTTPException(status_code=404, detail="Virtual file not found")
+
+    by_email = {a["email"]: a for a in db.get_accounts_with_tokens()}
+    manifest_name = f"{vf_id}_{_safe_filename(vf['name'])}.manifest.json"
+    cfg = _client_config()
+    warnings: list[str] = []
+
+    def _trash_all():
+        for c in vf.get("chunks") or []:
+            acc = by_email.get(c["account_email"])
+            if not acc:
+                warnings.append(f"Account not linked: {c['account_email']} (chunk {c['chunk_index']})")
+                continue
+            try:
+                svc = _build_drive_service(acc, cfg)
+                svc.files().update(fileId=c["drive_file_id"], body={"trashed": True}).execute()
+                db.clear_account_cache(acc["id"])
+            except Exception as exc:
+                warnings.append(f"Chunk {c['chunk_index']} ({c['account_email']}): {exc}")
+        for acc in by_email.values():
+            try:
+                svc = _build_drive_service(acc, cfg)
+                res = (
+                    svc.files()
+                    .list(
+                        q=f"name = '{_escape_drive_q(manifest_name)}' and trashed = false",
+                        fields="files(id)",
+                    )
+                    .execute()
+                )
+                for mf in res.get("files") or []:
+                    svc.files().update(fileId=mf["id"], body={"trashed": True}).execute()
+                    db.clear_account_cache(acc["id"])
+            except Exception as exc:
+                warnings.append(f"Manifest ({acc['email']}): {exc}")
+
+    await asyncio.to_thread(_trash_all)
+    db.delete_virtual_file(vf_id)
+    if MANIFESTS_DIR.exists():
+        for p in MANIFESTS_DIR.glob(f"{vf_id}_*.manifest.json"):
+            try:
+                p.unlink()
+            except Exception:
+                pass
+    return {"deleted": True, "id": vf_id, "warnings": warnings}
+
+
+@app.post("/api/raid0/import-manifest")
+async def raid0_import_manifest(file: UploadFile = File(...)):
+    try:
+        raw = await file.read()
+        manifest = json.loads(raw.decode("utf-8"))
+        for key in ("name", "total_size", "sha256", "chunks"):
+            if key not in manifest:
+                raise ValueError(f"Missing required field: {key}")
+        if not isinstance(manifest["chunks"], list) or not manifest["chunks"]:
+            raise ValueError("Manifest contains no chunks")
+        for c in manifest["chunks"]:
+            for ck in ("chunk_index", "account_email", "drive_file_id", "chunk_size", "sha256"):
+                if ck not in c:
+                    raise ValueError(f"Chunk missing field: {ck}")
+        vf_id = db.import_virtual_file_manifest(manifest)
+        return {"imported": True, "id": vf_id, "name": manifest["name"]}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid manifest JSON: {exc}")

@@ -6,6 +6,7 @@
   <title>Drive Hub</title>
   <style>
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body {
       margin: 0;
       padding: 0 24px 32px;
@@ -43,6 +44,17 @@
     .btn:disabled { color: #888888; cursor: not-allowed; }
     .btn.active { background: #1a1a1a; color: #ffffff; border-color: #1a1a1a; }
     .btn-sm { padding: 3px 8px; font-size: 12px; color: #555555; }
+    .btn-primary { background: #2563eb; color: #ffffff; border-color: #2563eb; }
+    .btn-primary:hover { background: #1d4ed8; }
+    .btn-danger { color: #dc2626; border-color: #fecaca; background: #fef2f2; }
+    .btn-danger:hover { background: #fee2e2; border-color: #fca5a5; }
+    .btn-danger.active { background: #dc2626; color: #ffffff; border-color: #dc2626; }
+    .btn-amber { color: #b45309; border-color: #fde68a; background: #fffbeb; }
+    .btn-amber:hover { background: #fef3c7; border-color: #fcd34d; }
+    .btn-amber.active { background: #d97706; color: #ffffff; border-color: #d97706; }
+    .btn-indigo { color: #4338ca; border-color: #c7d2fe; background: #eef2ff; }
+    .btn-indigo:hover { background: #e0e7ff; border-color: #a5b4fc; }
+    .btn-indigo.active { background: #4f46e5; color: #ffffff; border-color: #4f46e5; }
     .link-btn {
       background: none;
       border: none;
@@ -54,7 +66,12 @@
       text-decoration: none;
     }
     .link-btn:hover { text-decoration: underline; }
-    .danger:hover { color: #b91c1c !important; }
+    .danger { color: #dc2626 !important; }
+    .danger:hover { color: #991b1b !important; }
+    .success { color: #15803d !important; }
+    .success:hover { color: #166534 !important; }
+    .info { color: #2563eb !important; }
+    .info:hover { color: #1d4ed8 !important; }
     .search-form { display: flex; gap: 6px; align-items: center; }
     input[type="text"], select {
       padding: 6px 10px;
@@ -165,7 +182,7 @@
       background: #fafafa;
     }
     th.actions-col, td.row-actions { text-align: right; }
-    tbody tr { transition: background 150ms ease, opacity 150ms ease, transform 150ms ease; }
+    tbody tr { transition: background 150ms ease, opacity 150ms ease; }
     tbody tr:hover { background: #f5f5f5; }
     tbody tr.group-row:hover { background: #fafafa; }
     tbody tr[draggable="true"] { cursor: grab; }
@@ -180,23 +197,22 @@
       background: #f0f0f0 !important;
       outline: 1px dashed #1a1a1a;
       outline-offset: -1px;
-      transform: scale(1.005);
     }
     .breadcrumb .link-btn {
       padding: 2px 4px;
       border: 1px solid transparent;
-      transition: background 150ms ease, border-color 150ms ease, padding 150ms ease;
+      transition: background 150ms ease, border-color 150ms ease;
     }
     .breadcrumb .link-btn.drop-target {
       background: #f0f0f0;
       border: 1px dashed #1a1a1a;
-      padding: 2px 8px;
       text-decoration: none;
     }
     .drag-ghost {
       position: fixed;
-      top: -1000px;
-      left: -1000px;
+      top: 0;
+      left: 0;
+      z-index: -1;
       padding: 5px 10px;
       background: #ffffff;
       color: #111111;
@@ -296,7 +312,7 @@
         <button class="btn" type="submit">Search</button>
         <button id="refresh-btn" class="btn" type="button">Refresh</button>
       </form>
-      <a class="btn" href="/auth/connect">+ Add Account</a>
+      <a class="btn btn-primary" href="/auth/connect">+ Add Account</a>
     </header>
 
     <section class="quota-section">
@@ -313,7 +329,7 @@
       <select id="upload-account">
         <option value="auto">Auto (most free space)</option>
       </select>
-      <button id="upload-btn" class="btn" type="button">Upload</button>
+      <button id="upload-btn" class="btn btn-primary" type="button">Upload</button>
       <button id="new-folder-btn" class="btn" type="button">+ Folder</button>
     </div>
 
@@ -330,10 +346,39 @@
     <div class="filters-row">
       <div id="filters" class="filters"></div>
       <div class="filters">
-        <button id="dupes-btn" class="btn" type="button">Duplicates</button>
-        <button id="trash-btn" class="btn" type="button">Trash</button>
+        <button id="raid0-btn" class="btn btn-indigo" type="button">Split Upload (RAID 0)</button>
+        <button id="dupes-btn" class="btn btn-amber" type="button">Duplicates</button>
+        <button id="trash-btn" class="btn btn-danger" type="button">Trash</button>
       </div>
     </div>
+
+    <section id="raid0-panel" class="quota-section" hidden>
+      <div class="quota-header">
+        <span><strong>Split Upload (Safe RAID 0)</strong></span>
+        <span id="raid0-free-text" class="muted">0 B free pooled</span>
+      </div>
+      <div class="action-bar" style="margin-top: 8px; background: #ffffff;">
+        <input id="raid0-file" type="file">
+        <button id="raid0-upload-btn" class="btn btn-primary" type="button">Split Upload</button>
+        <button id="raid0-import-btn" class="btn" type="button" style="margin-left: auto;">Import Manifest</button>
+        <input id="raid0-import-input" type="file" accept=".json" hidden>
+      </div>
+      <table style="margin-top: 12px;">
+        <thead>
+          <tr>
+            <th>File Name</th>
+            <th>Size</th>
+            <th>Chunks</th>
+            <th>Accounts</th>
+            <th>Status</th>
+            <th class="actions-col">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="raid0-body">
+          <tr><td class="empty" colspan="6">No split files yet.</td></tr>
+        </tbody>
+      </table>
+    </section>
 
     <div class="sub-row">
       <div id="type-filters" class="type-filters"></div>
@@ -392,6 +437,7 @@
     let nextPageTokens = {};
     let activeType = "All";
     let viewMode = "files"; // "files" | "trash" | "duplicates"
+    let raid0Open = false;
     let sortKey = "modifiedTime";
     let sortDir = "desc";
     let transferItem = null;
@@ -567,6 +613,9 @@
               (f) => !(f.account_id === item.account_id && f.id === item.id)
             );
             renderFiles();
+            if (data.cross_account && !currentFolder()) {
+              loadFiles(true, false);
+            }
           }, 160);
         }
         setStatus(
@@ -590,7 +639,7 @@
         el.classList.add("drop-target");
       });
       el.addEventListener("dragleave", (e) => {
-        if (!el.contains(e.relatedTarget)) {
+        if (!e.relatedTarget || !el.contains(e.relatedTarget)) {
           el.classList.remove("drop-target");
         }
       });
@@ -710,7 +759,7 @@
           txt.textContent = `${acc.email} · ${fmtBytes(acc.storage_used_bytes)} / ${fmtBytes(acc.storage_limit_bytes)}`;
 
           const btn = document.createElement("button");
-          btn.className = "btn btn-sm danger";
+          btn.className = "btn btn-sm btn-danger";
           btn.textContent = "Remove";
           btn.onclick = () => removeAccount(acc.id, acc.email);
 
@@ -737,8 +786,8 @@
         filters.appendChild(b);
       });
 
-      document.getElementById("dupes-btn").className = "btn" + (viewMode === "duplicates" ? " active" : "");
-      document.getElementById("trash-btn").className = "btn" + (viewMode === "trash" ? " active" : "");
+      document.getElementById("dupes-btn").className = "btn btn-amber" + (viewMode === "duplicates" ? " active" : "");
+      document.getElementById("trash-btn").className = "btn btn-danger" + (viewMode === "trash" ? " active" : "");
       renderUploadSelect(accounts);
       renderTypeFilters();
       renderBreadcrumbs();
@@ -878,7 +927,7 @@
       tdAct.className = "row-actions";
       if (isTrash) {
         const resBtn = document.createElement("button");
-        resBtn.className = "link-btn";
+        resBtn.className = "link-btn success";
         resBtn.textContent = "Restore";
         resBtn.onclick = () => restoreItem(f);
         tdAct.appendChild(resBtn);
@@ -891,20 +940,21 @@
       } else {
         if (isFolder) {
           const openBtn = document.createElement("button");
-          openBtn.className = "link-btn";
+          openBtn.className = "link-btn info";
           openBtn.textContent = "Open";
           openBtn.onclick = () => openFolder(f);
           tdAct.appendChild(openBtn);
         } else {
           if (isPreviewable(f)) {
             const pvBtn = document.createElement("button");
-            pvBtn.className = "link-btn";
+            pvBtn.className = "link-btn info";
             pvBtn.textContent = "Preview";
             pvBtn.onclick = () => openPreview(f);
             tdAct.appendChild(pvBtn);
             addSep(tdAct);
           }
           const dl = document.createElement("a");
+          dl.className = "success";
           dl.href = `/api/files/${f.account_id}/${encodeURIComponent(f.id)}/download`;
           dl.textContent = "Download";
           tdAct.appendChild(dl);
@@ -945,6 +995,12 @@
           document.body.appendChild(ghost);
           dragGhost = ghost;
           e.dataTransfer.setDragImage(ghost, 12, 12);
+          requestAnimationFrame(() => {
+            if (dragGhost === ghost) {
+              ghost.remove();
+              dragGhost = null;
+            }
+          });
         });
         tr.addEventListener("dragend", clearDragState);
 
@@ -1308,6 +1364,152 @@
     document.getElementById("load-more-btn").addEventListener("click", () => loadFiles(true, true));
     document.getElementById("upload-btn").addEventListener("click", uploadSelectedFile);
     document.getElementById("new-folder-btn").addEventListener("click", createNewFolder);
+    async function loadRaid0() {
+      const tbody = document.getElementById("raid0-body");
+      tbody.innerHTML = '<tr><td class="empty" colspan="6">Loading...</td></tr>';
+      try {
+        const res = await fetch("/api/raid0/files");
+        const data = await res.json();
+        document.getElementById("raid0-free-text").textContent =
+          `${fmtBytes(data.total_free_bytes || 0)} free across ${data.accounts_connected || 0} account(s)`;
+        const items = data.files || [];
+        tbody.textContent = "";
+        if (!items.length) {
+          tbody.innerHTML = '<tr><td class="empty" colspan="6">No split files yet.</td></tr>';
+          return;
+        }
+        items.forEach((vf) => {
+          const tr = document.createElement("tr");
+          const tdName = document.createElement("td");
+          tdName.className = "file-name";
+          tdName.textContent = vf.name;
+
+          const tdSize = document.createElement("td");
+          tdSize.className = "muted";
+          tdSize.textContent = fmtBytes(vf.total_size);
+
+          const tdChunks = document.createElement("td");
+          tdChunks.className = "muted";
+          tdChunks.textContent = String(vf.chunk_count);
+
+          const tdAcc = document.createElement("td");
+          tdAcc.textContent = (vf.accounts_used || []).join(", ") || "—";
+          if (!vf.all_connected && (vf.missing_accounts || []).length) {
+            const warn = document.createElement("div");
+            warn.style.color = "#b91c1c";
+            warn.style.fontSize = "11px";
+            warn.textContent = `Missing: ${vf.missing_accounts.join(", ")}`;
+            tdAcc.appendChild(warn);
+          }
+
+          const tdStatus = document.createElement("td");
+          const pill = document.createElement("span");
+          pill.className = "pill";
+          pill.textContent = vf.status;
+          tdStatus.appendChild(pill);
+
+          const tdAct = document.createElement("td");
+          tdAct.className = "row-actions";
+          if (vf.status === "complete" && vf.all_connected) {
+            const dl = document.createElement("a");
+            dl.className = "success";
+            dl.href = `/api/raid0/files/${vf.id}/download`;
+            dl.textContent = "Download";
+            tdAct.appendChild(dl);
+            addSep(tdAct);
+          }
+          const delBtn = document.createElement("button");
+          delBtn.className = "link-btn danger";
+          delBtn.textContent = "Delete";
+          delBtn.onclick = () => deleteRaid0File(vf);
+          tdAct.appendChild(delBtn);
+
+          tr.append(tdName, tdSize, tdChunks, tdAcc, tdStatus, tdAct);
+          tbody.appendChild(tr);
+        });
+      } catch (err) {
+        tbody.innerHTML = '<tr><td class="empty" colspan="6">Failed to load split files.</td></tr>';
+        showErrors([String(err)]);
+      }
+    }
+
+    async function uploadRaid0File() {
+      const input = document.getElementById("raid0-file");
+      if (!input.files.length) {
+        setStatus("Choose a file for Split Upload first.");
+        return;
+      }
+      const btn = document.getElementById("raid0-upload-btn");
+      btn.disabled = true;
+      setStatus("Uploading & splitting across Drives...");
+      try {
+        const form = new FormData();
+        form.append("file", input.files[0]);
+        const res = await fetch("/api/raid0/upload", { method: "POST", body: form });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || "Split upload failed.");
+        input.value = "";
+        setStatus(`Split upload complete: "${data.name}" (${data.chunks.length} chunk(s)).`);
+        loadRaid0();
+        loadView(true);
+      } catch (err) {
+        setStatus("");
+        showErrors([String(err.message || err)]);
+        loadRaid0();
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function deleteRaid0File(vf) {
+      if (!confirm(`Delete "${vf.name}" and trash all its Drive chunks?`)) return;
+      setStatus(`Deleting "${vf.name}" chunks...`);
+      const res = await fetch(`/api/raid0/files/${vf.id}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setStatus(`Deleted "${vf.name}".`);
+        if ((data.warnings || []).length) showErrors(data.warnings);
+        loadRaid0();
+        loadView(true);
+      } else {
+        setStatus("");
+        showErrors([data.detail || "Delete failed."]);
+      }
+    }
+
+    async function importRaid0Manifest(file) {
+      if (!file) return;
+      const form = new FormData();
+      form.append("file", file);
+      setStatus("Importing manifest...");
+      const res = await fetch("/api/raid0/import-manifest", { method: "POST", body: form });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setStatus(`Imported manifest for "${data.name}".`);
+        loadRaid0();
+      } else {
+        setStatus("");
+        showErrors([data.detail || "Manifest import failed."]);
+      }
+    }
+
+    document.getElementById("raid0-btn").addEventListener("click", () => {
+      raid0Open = !raid0Open;
+      document.getElementById("raid0-panel").hidden = !raid0Open;
+      document.getElementById("raid0-btn").className = "btn btn-indigo" + (raid0Open ? " active" : "");
+      if (raid0Open) loadRaid0();
+    });
+    document.getElementById("raid0-upload-btn").addEventListener("click", uploadRaid0File);
+    document.getElementById("raid0-import-btn").addEventListener("click", () => {
+      document.getElementById("raid0-import-input").click();
+    });
+    document.getElementById("raid0-import-input").addEventListener("change", (e) => {
+      if (e.target.files.length) {
+        importRaid0Manifest(e.target.files[0]);
+        e.target.value = "";
+      }
+    });
+
     document.getElementById("dupes-btn").addEventListener("click", () => {
       viewMode = viewMode === "duplicates" ? "files" : "duplicates";
       breadcrumbs = [];

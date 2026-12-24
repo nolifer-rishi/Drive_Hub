@@ -62,6 +62,33 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS virtual_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                total_size INTEGER NOT NULL,
+                mime_type TEXT,
+                sha256 TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'uploading',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS virtual_chunks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                virtual_file_id INTEGER NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                account_email TEXT NOT NULL,
+                drive_file_id TEXT NOT NULL,
+                chunk_size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                UNIQUE(virtual_file_id, chunk_index)
+            )
+            """
+        )
 
 
 def _now() -> str:
@@ -262,3 +289,131 @@ def query_files_cache(
 def clear_account_cache(account_id: int) -> None:
     with _connect() as conn:
         conn.execute("DELETE FROM files_cache WHERE account_id = ?", (account_id,))
+
+
+def create_virtual_file(
+    name: str, total_size: int, mime_type: str, sha256: str = "", status: str = "uploading"
+) -> int:
+    with _connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO virtual_files (name, total_size, mime_type, sha256, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (name, total_size, mime_type, sha256, status, _now()),
+        )
+        return int(cur.lastrowid)
+
+
+def update_virtual_file(
+    vf_id: int, status: str, sha256: str | None = None, total_size: int | None = None
+) -> None:
+    fields = ["status = ?"]
+    params: list = [status]
+    if sha256 is not None:
+        fields.append("sha256 = ?")
+        params.append(sha256)
+    if total_size is not None:
+        fields.append("total_size = ?")
+        params.append(total_size)
+    params.append(vf_id)
+    with _connect() as conn:
+        conn.execute(f"UPDATE virtual_files SET {', '.join(fields)} WHERE id = ?", params)
+
+
+def add_virtual_chunk(
+    vf_id: int,
+    chunk_index: int,
+    account_email: str,
+    drive_file_id: str,
+    chunk_size: int,
+    sha256: str,
+) -> None:
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO virtual_chunks (
+                virtual_file_id, chunk_index, account_email, drive_file_id, chunk_size, sha256
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (vf_id, chunk_index, account_email, drive_file_id, chunk_size, sha256),
+        )
+
+
+def list_virtual_files() -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM virtual_files ORDER BY id DESC"
+        ).fetchall()
+        out = []
+        for r in rows:
+            chunks = conn.execute(
+                "SELECT account_email FROM virtual_chunks WHERE virtual_file_id = ? ORDER BY chunk_index ASC",
+                (r["id"],),
+            ).fetchall()
+            emails = sorted({c["account_email"] for c in chunks})
+            item = dict(r)
+            item["chunk_count"] = len(chunks)
+            item["accounts_used"] = emails
+            out.append(item)
+        return out
+
+
+def get_virtual_file(vf_id: int) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM virtual_files WHERE id = ?", (vf_id,)
+        ).fetchone()
+        if not row:
+            return None
+        chunks = conn.execute(
+            "SELECT * FROM virtual_chunks WHERE virtual_file_id = ? ORDER BY chunk_index ASC",
+            (vf_id,),
+        ).fetchall()
+        item = dict(row)
+        item["chunks"] = [dict(c) for c in chunks]
+        return item
+
+
+def delete_virtual_file(vf_id: int) -> bool:
+    with _connect() as conn:
+        conn.execute("DELETE FROM virtual_chunks WHERE virtual_file_id = ?", (vf_id,))
+        cur = conn.execute("DELETE FROM virtual_files WHERE id = ?", (vf_id,))
+        return cur.rowcount > 0
+
+
+def import_virtual_file_manifest(manifest: dict) -> int:
+    with _connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO virtual_files (name, total_size, mime_type, sha256, status, created_at)
+            VALUES (?, ?, ?, ?, 'complete', ?)
+            """,
+            (
+                manifest["name"],
+                int(manifest["total_size"]),
+                manifest.get("mime_type") or "application/octet-stream",
+                manifest["sha256"],
+                manifest.get("created_at") or _now(),
+            ),
+        )
+        vf_id = int(cur.lastrowid)
+        conn.executemany(
+            """
+            INSERT INTO virtual_chunks (
+                virtual_file_id, chunk_index, account_email, drive_file_id, chunk_size, sha256
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    vf_id,
+                    int(c["chunk_index"]),
+                    c["account_email"],
+                    c["drive_file_id"],
+                    int(c["chunk_size"]),
+                    c["sha256"],
+                )
+                for c in manifest["chunks"]
+            ],
+        )
+        return vf_id
