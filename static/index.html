@@ -306,7 +306,7 @@
 <body>
   <div class="container">
     <header class="topbar">
-      <h1 class="title">Drive Hub</h1>
+      <h1 class="title"><a href="/" style="color: inherit; text-decoration: none;">Drive Hub</a></h1>
       <form id="search-form" class="search-form">
         <input id="search-input" type="text" placeholder="Search files..." autocomplete="off">
         <button class="btn" type="submit">Search</button>
@@ -1545,7 +1545,13 @@
     });
 
     updateSortIndicators();
-    loadFiles(false, false);
+    const initParams = new URLSearchParams(window.location.search);
+    const connectedEmail = initParams.get("connected");
+    if (connectedEmail) {
+      setStatus(`Connected ${connectedEmail}.`);
+      history.replaceState(null, "", "/app");
+    }
+    loadFiles(Boolean(connectedEmail), false);
   </script>
 </body>
 </html>

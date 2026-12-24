@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Drive Hub</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0 24px 48px;
+      background: #ffffff;
+      color: #111111;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .container { max-width: 960px; margin: 0 auto; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 18px 0;
+      border-bottom: 1px solid #e5e5e5;
+    }
+    .brand { font-size: 18px; font-weight: 600; color: #111111; text-decoration: none; }
+    .btn {
+      display: inline-block;
+      padding: 8px 14px;
+      background: #ffffff;
+      color: #111111;
+      border: 1px solid #e5e5e5;
+      font: inherit;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .btn:hover { background: #f5f5f5; }
+    .btn-primary { background: #2563eb; color: #ffffff; border-color: #2563eb; }
+    .btn-primary:hover { background: #1d4ed8; }
+    .hero {
+      padding: 64px 0 48px;
+      border-bottom: 1px solid #e5e5e5;
+    }
+    .hero h1 {
+      margin: 0 0 14px;
+      font-size: 32px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+    }
+    .hero p {
+      margin: 0 0 24px;
+      max-width: 580px;
+      color: #555555;
+      font-size: 15px;
+    }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .features-section { padding: 36px 0; }
+    .section-title {
+      margin: 0 0 16px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #555555;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .features {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .feature {
+      padding: 16px;
+      background: #fafafa;
+      border: 1px solid #e5e5e5;
+    }
+    .feature h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: #111111; }
+    .feature p { margin: 0; font-size: 13px; color: #555555; }
+    .footer {
+      margin-top: 24px;
+      padding-top: 16px;
+      border-top: 1px solid #e5e5e5;
+      font-size: 12px;
+      color: #555555;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <a class="brand" href="/">Drive Hub</a>
+      <a class="btn btn-primary" href="/app">Launch Dashboard</a>
+    </header>
+
+    <section class="hero">
+      <h1>All your Google Drives in one plain page.</h1>
+      <p>
+        Connect up to 4 Gmail accounts via OAuth 2.0 to search, browse, organize, and pool storage
+        across every Drive locally. Files are never duplicated on disk—only Fernet-encrypted
+        refresh tokens are stored.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="/app">Launch Dashboard</a>
+        <a class="btn" href="/auth/connect">+ Connect Account</a>
+      </div>
+    </section>
+
+    <section class="features-section">
+      <h2 class="section-title">Features</h2>
+      <div class="features">
+        <div class="feature">
+          <h3>Unified Search &amp; Quota</h3>
+          <p>Search files and track combined storage across all linked accounts in parallel.</p>
+        </div>
+        <div class="feature">
+          <h3>Folders &amp; Drag-and-Drop</h3>
+          <p>Browse folders in-app with breadcrumbs and drag files onto folders or crumbs to move them.</p>
+        </div>
+        <div class="feature">
+          <h3>Cross-Account Copy &amp; Move</h3>
+          <p>Transfer files directly between Gmail accounts with auto-routing to the most free space.</p>
+        </div>
+        <div class="feature">
+          <h3>Safe RAID 0 Split Upload</h3>
+          <p>Split large files across multiple Drives with SHA-256 verification and backup JSON manifests.</p>
+        </div>
+        <div class="feature">
+          <h3>Duplicates &amp; Trash</h3>
+          <p>Find exact duplicate files across accounts, restore trashed items, or delete permanently.</p>
+        </div>
+        <div class="feature">
+          <h3>Inline Preview &amp; Cache</h3>
+          <p>Preview images, PDFs, text, and Docs in-app backed by a fast local SQLite metadata cache.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      Local multi-account Google Drive aggregator · FastAPI + SQLite + vanilla HTML/CSS/JS
+    </footer>
+  </div>
+</body>
+</html>

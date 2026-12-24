@@ -26,6 +26,7 @@ os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")
 
 BASE_DIR = Path(__file__).parent
 STATIC_INDEX = BASE_DIR / "static" / "index.html"
+STATIC_LANDING = BASE_DIR / "static" / "landing.html"
 REDIRECT_URI = os.environ.get("REDIRECT_URI", "http://localhost:8000/auth/callback")
 CLIENT_SECRETS = os.environ.get("GOOGLE_CLIENT_SECRETS", str(BASE_DIR / "credentials.json"))
 MAX_ACCOUNTS = 4
@@ -274,14 +275,19 @@ def _upload_to_drive(
 
 
 @app.get("/")
-def index():
+def landing():
+    return FileResponse(STATIC_LANDING)
+
+
+@app.get("/app")
+def dashboard():
     return FileResponse(STATIC_INDEX)
 
 
 @app.get("/auth/connect")
 def auth_connect():
     if not Path(CLIENT_SECRETS).exists():
-        return RedirectResponse("/?error=" + quote("credentials.json not found"))
+        return RedirectResponse("/app?error=" + quote("credentials.json not found"))
     flow = _make_flow()
     auth_url, state = flow.authorization_url(
         access_type="offline",
@@ -294,7 +300,7 @@ def auth_connect():
 @app.get("/auth/callback")
 def auth_callback(request: Request, state: str = "", error: str = ""):
     if error:
-        return RedirectResponse("/?error=" + quote(error))
+        return RedirectResponse("/app?error=" + quote(error))
     if not state or state not in pending_states:
         raise HTTPException(status_code=400, detail="Invalid OAuth state")
     code_verifier = pending_states.pop(state)
@@ -307,18 +313,18 @@ def auth_callback(request: Request, state: str = "", error: str = ""):
         email = oauth2.userinfo().get().execute()["email"]
 
         if not db.account_exists(email) and db.count_accounts() >= MAX_ACCOUNTS:
-            return RedirectResponse("/?error=" + quote("Maximum of 4 accounts allowed"))
+            return RedirectResponse("/app?error=" + quote("Maximum of 4 accounts allowed"))
 
         if not creds.refresh_token:
             return RedirectResponse(
-                "/?error=" + quote("No refresh token returned by Google. Try removing app access and reconnecting.")
+                "/app?error=" + quote("No refresh token returned by Google. Try removing app access and reconnecting.")
             )
 
         encrypted = db.encrypt_token(creds.refresh_token)
         db.upsert_account(email, email.split("@")[0], encrypted)
-        return RedirectResponse("/")
+        return RedirectResponse("/app?connected=" + quote(email))
     except Exception as exc:
-        return RedirectResponse("/?error=" + quote(str(exc)))
+        return RedirectResponse("/app?error=" + quote(str(exc)))
 
 
 @app.get("/api/accounts")
