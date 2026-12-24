@@ -1,5 +1,6 @@
 fastapi
 uvicorn
+python-multipart
 cryptography
 python-dotenv
 google-api-python-client
