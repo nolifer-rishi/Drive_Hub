@@ -1,0 +1,5 @@
+.env
+credentials.json
+drive_hub.db
+venv/
+__pycache__/

@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Drive Hub</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px 24px;
+      background: #ffffff;
+      color: #111111;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.4;
+    }
+    .container { max-width: 1080px; margin: 0 auto; }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid #e5e5e5;
+    }
+    .title { font-size: 18px; font-weight: 600; margin: 0; margin-right: auto; }
+    .btn {
+      display: inline-block;
+      padding: 6px 12px;
+      background: #ffffff;
+      color: #111111;
+      border: 1px solid #e5e5e5;
+      font: inherit;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .btn:hover { background: #f7f7f7; }
+    .btn.active { background: #111111; color: #ffffff; border-color: #111111; }
+    .btn-sm { padding: 2px 8px; font-size: 12px; color: #555555; }
+    .search-form { display: flex; gap: 6px; }
+    input[type="text"] {
+      width: 240px;
+      padding: 6px 10px;
+      border: 1px solid #e5e5e5;
+      background: #ffffff;
+      color: #111111;
+      font: inherit;
+    }
+    .quota-section {
+      margin-top: 14px;
+      padding: 12px;
+      border: 1px solid #e5e5e5;
+    }
+    .quota-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      margin-bottom: 6px;
+    }
+    .bar-track {
+      width: 100%;
+      height: 6px;
+      background: #f0f0f0;
+      border: 1px solid #e5e5e5;
+    }
+    .bar-fill { height: 100%; background: #222222; width: 0%; }
+    .accounts-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      margin-top: 10px;
+      font-size: 12px;
+      color: #555555;
+    }
+    .account-item { display: flex; align-items: center; gap: 6px; }
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 14px 0;
+    }
+    .error-box {
+      margin: 12px 0;
+      padding: 8px 12px;
+      border: 1px solid #d4a4a4;
+      color: #7a1c1c;
+      font-size: 13px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      border: 1px solid #e5e5e5;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid #e5e5e5;
+    }
+    th {
+      font-weight: 600;
+      font-size: 12px;
+      color: #555555;
+      background: #fafafa;
+    }
+    td a { color: #111111; text-decoration: none; }
+    td a:hover { text-decoration: underline; }
+    .muted { color: #555555; }
+    .empty { padding: 24px; text-align: center; color: #555555; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <h1 class="title">Drive Hub</h1>
+      <form id="search-form" class="search-form">
+        <input id="search-input" type="text" placeholder="Search files..." autocomplete="off">
+        <button class="btn" type="submit">Search</button>
+      </form>
+      <a class="btn" href="/auth/connect">+ Add Account</a>
+    </header>
+
+    <section class="quota-section">
+      <div class="quota-header">
+        <span>Combined Storage</span>
+        <span id="quota-text" class="muted">0 B / 0 B used</span>
+      </div>
+      <div class="bar-track"><div id="quota-fill" class="bar-fill"></div></div>
+      <div id="accounts-summary" class="accounts-list"></div>
+    </section>
+
+    <div id="filters" class="filters"></div>
+    <div id="error-box" class="error-box" hidden></div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>File Name</th>
+          <th>Account</th>
+          <th>Size</th>
+          <th>Modified</th>
+        </tr>
+      </thead>
+      <tbody id="files-body">
+        <tr><td class="empty" colspan="4">Loading...</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <script>
+    let selectedAccountId = null;
+    let searchQuery = "";
+    let linkedAccounts = [];
+
+    function fmtBytes(bytes) {
+      if (bytes == null || isNaN(bytes)) return "—";
+      if (bytes === 0) return "0 B";
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+      return (bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + " " + units[i];
+    }
+
+    function fmtDate(iso) {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      return isNaN(d.getTime()) ? iso : d.toLocaleDateString() + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+
+    function showErrors(messages) {
+      const box = document.getElementById("error-box");
+      box.textContent = "";
+      if (!messages.length) {
+        box.hidden = true;
+        return;
+      }
+      messages.forEach((msg) => {
+        const line = document.createElement("div");
+        line.textContent = msg;
+        box.appendChild(line);
+      });
+      box.hidden = false;
+    }
+
+    function renderQuotaAndAccounts(accounts, used, limit) {
+      const pct = limit > 0 ? Math.min((used / limit) * 100, 100) : 0;
+      document.getElementById("quota-text").textContent = `${fmtBytes(used)} / ${fmtBytes(limit)} used`;
+      document.getElementById("quota-fill").style.width = `${pct.toFixed(1)}%`;
+
+      const summary = document.getElementById("accounts-summary");
+      summary.textContent = "";
+      if (!accounts.length) {
+        summary.textContent = "No accounts linked yet.";
+      } else {
+        accounts.forEach((acc) => {
+          const item = document.createElement("span");
+          item.className = "account-item";
+          const txt = document.createElement("span");
+          txt.textContent = `${acc.email} (${fmtBytes(acc.storage_used_bytes)} / ${fmtBytes(acc.storage_limit_bytes)})`;
+          const btn = document.createElement("button");
+          btn.className = "btn btn-sm";
+          btn.textContent = "Remove";
+          btn.onclick = () => removeAccount(acc.id, acc.email);
+          item.append(txt, btn);
+          summary.appendChild(item);
+        });
+      }
+
+      const filters = document.getElementById("filters");
+      filters.textContent = "";
+      const allBtn = document.createElement("button");
+      allBtn.className = "btn" + (selectedAccountId === null ? " active" : "");
+      allBtn.textContent = "All";
+      allBtn.onclick = () => { selectedAccountId = null; loadFiles(); };
+      filters.appendChild(allBtn);
+
+      accounts.forEach((acc) => {
+        const b = document.createElement("button");
+        b.className = "btn" + (selectedAccountId === acc.id ? " active" : "");
+        b.textContent = acc.email;
+        b.onclick = () => { selectedAccountId = acc.id; loadFiles(); };
+        filters.appendChild(b);
+      });
+    }
+
+    function renderFiles(files) {
+      const tbody = document.getElementById("files-body");
+      tbody.textContent = "";
+      if (!linkedAccounts.length) {
+        tbody.innerHTML = '<tr><td class="empty" colspan="4">Click "+ Add Account" to connect a Google account.</td></tr>';
+        return;
+      }
+      if (!files.length) {
+        tbody.innerHTML = '<tr><td class="empty" colspan="4">No files found.</td></tr>';
+        return;
+      }
+      files.forEach((f) => {
+        const tr = document.createElement("tr");
+
+        const tdName = document.createElement("td");
+        if (f.webViewLink) {
+          const a = document.createElement("a");
+          a.href = f.webViewLink;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = f.name;
+          tdName.appendChild(a);
+        } else {
+          tdName.textContent = f.name;
+        }
+
+        const tdAcc = document.createElement("td");
+        tdAcc.className = "muted";
+        tdAcc.textContent = f.account_email;
+
+        const tdSize = document.createElement("td");
+        tdSize.className = "muted";
+        tdSize.textContent = fmtBytes(f.size);
+
+        const tdMod = document.createElement("td");
+        tdMod.className = "muted";
+        tdMod.textContent = fmtDate(f.modifiedTime);
+
+        tr.append(tdName, tdAcc, tdSize, tdMod);
+        tbody.appendChild(tr);
+      });
+    }
+
+    async function removeAccount(id, email) {
+      if (!confirm(`Remove ${email}?`)) return;
+      const res = await fetch(`/api/accounts/${id}`, { method: "DELETE" });
+      if (res.ok) {
+        if (selectedAccountId === id) selectedAccountId = null;
+        loadFiles();
+      }
+    }
+
+    async function loadFiles() {
+      const tbody = document.getElementById("files-body");
+      tbody.innerHTML = '<tr><td class="empty" colspan="4">Loading...</td></tr>';
+
+      const params = new URLSearchParams({ page_size: "50" });
+      if (searchQuery) params.set("q", searchQuery);
+      if (selectedAccountId !== null) params.set("account_id", String(selectedAccountId));
+
+      try {
+        const res = await fetch(`/api/files?${params.toString()}`);
+        const data = await res.json();
+        linkedAccounts = data.accounts || [];
+        renderQuotaAndAccounts(linkedAccounts, data.storage_used_bytes || 0, data.storage_limit_bytes || 0);
+        renderFiles(data.files || []);
+        const errs = (data.errors || []).map((e) => `${e.email}: ${e.error}`);
+        const urlErr = new URLSearchParams(window.location.search).get("error");
+        if (urlErr) errs.unshift(urlErr);
+        showErrors(errs);
+      } catch (err) {
+        showErrors([String(err)]);
+        tbody.innerHTML = '<tr><td class="empty" colspan="4">Failed to load files.</td></tr>';
+      }
+    }
+
+    document.getElementById("search-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      searchQuery = document.getElementById("search-input").value.trim();
+      loadFiles();
+    });
+
+    loadFiles();
+  </script>
+</body>
+</html>
